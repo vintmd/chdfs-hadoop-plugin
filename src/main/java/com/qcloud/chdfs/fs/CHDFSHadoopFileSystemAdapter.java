@@ -29,6 +29,7 @@ import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
+import java.net.URISyntaxException;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
@@ -73,6 +74,7 @@ public class CHDFSHadoopFileSystemAdapter extends FileSystemWithCleanerAndSSE im
     private FileSystem actualImplFS = null;
     private URI uri = null;
     private Path workingDir = null;
+    private String replacedURI =  null;
 
     @Override
     public String getScheme() {
@@ -83,8 +85,11 @@ public class CHDFSHadoopFileSystemAdapter extends FileSystemWithCleanerAndSSE im
     public void initialize(URI name, Configuration conf) throws IOException {
         log.debug("CHDFSHadoopFileSystemAdapter adapter initialize");
         long initStartMs = System.currentTimeMillis();
+        URI startUri = name;
         log.debug("CHDFSHadoopFileSystemAdapter start-init-start time: {}", initStartMs);
         try {
+            name = getRealUri(conf, name);
+            log.info("CHDFSHadoopFileSystemAdapter orgURI: {}, URI: {}", startUri, name);
             super.initialize(name, conf);
             this.setConf(conf);
             String mountPointAddr = name.getHost();
@@ -205,6 +210,28 @@ public class CHDFSHadoopFileSystemAdapter extends FileSystemWithCleanerAndSSE im
             }
         }
         return retValue.trim();
+    }
+
+    // hdfs://localhost:9000/
+    // ofs://alanmerge2-1253960454/
+    private URI getRealUri(Configuration conf, URI name) throws IOException, URISyntaxException {
+        String newUriStr = conf.get("fs.ofs.replace.uri");
+        if  (newUriStr == null) {
+            return name;
+        }
+
+        String newPathStr = conf.get("fs.ofs.replaced.hdfs");
+        if (newPathStr != null && !newPathStr.isEmpty()) {
+            this.replacedURI = newPathStr;
+        }
+        URI newUri = new URI(newUriStr);
+        return newUri;
+    }
+
+    // hdfs://localhost:9000/
+    // src ofs://alanmerge2-1253960454/
+    private Path getChangedPath(Path path) throws IOException {
+        return path;
     }
 
     private long getDownLoadJarAppid(Configuration conf) throws IOException {
@@ -329,7 +356,13 @@ public class CHDFSHadoopFileSystemAdapter extends FileSystemWithCleanerAndSSE im
     }
 
     @java.lang.Override
-    public java.net.URI getUri() {
+    public URI getUri() {
+        log.info("get uri begin org: {}, new: {}", this.uri, this.replacedURI);
+        if (this.replacedURI != null && !this.replacedURI.isEmpty()) {
+            // 2. 核心逻辑：返回“伪装”的 URI
+            // 假设 replacedURI 是 String 类型 (根据 isEmpty 推断)，需要转换
+            return URI.create(this.replacedURI);
+        }
         return this.uri;
     }
 
@@ -364,6 +397,7 @@ public class CHDFSHadoopFileSystemAdapter extends FileSystemWithCleanerAndSSE im
 
     @java.lang.Override
     public FSDataInputStream open(Path f, int bufferSize) throws IOException {
+        f = getChangedPath(f);
         judgeActualFSInitialized();
         return this.actualImplFS.open(f, bufferSize);
     }
@@ -371,6 +405,7 @@ public class CHDFSHadoopFileSystemAdapter extends FileSystemWithCleanerAndSSE im
     @java.lang.Override
     public FSDataOutputStream createNonRecursive(Path f, FsPermission permission, EnumSet<CreateFlag> flags,
                                                  int bufferSize, short replication, long blockSize, Progressable progress) throws IOException {
+        f = getChangedPath(f);
         judgeActualFSInitialized();
         return this.actualImplFS.createNonRecursive(f, permission, flags, bufferSize, replication, blockSize, progress);
     }
@@ -378,47 +413,60 @@ public class CHDFSHadoopFileSystemAdapter extends FileSystemWithCleanerAndSSE im
     @java.lang.Override
     public FSDataOutputStream create(Path f, FsPermission permission, boolean overwrite, int bufferSize,
                                      short replication, long blockSize, Progressable progress) throws IOException {
+        f = getChangedPath(f);
         judgeActualFSInitialized();
         return this.actualImplFS.create(f, permission, overwrite, bufferSize, replication, blockSize, progress);
     }
 
     @java.lang.Override
     public FSDataOutputStream append(Path f, int bufferSize, Progressable progress) throws IOException {
+        f = getChangedPath(f);
         judgeActualFSInitialized();
         return this.actualImplFS.append(f, bufferSize, progress);
     }
 
     public boolean truncate(Path f, long newLength) throws IOException {
+        f = getChangedPath(f);
         judgeActualFSInitialized();
         return this.actualImplFS.truncate(f, newLength);
     }
 
     @Override
     public void concat(Path trg, Path[] psrcs) throws IOException {
+        trg = getChangedPath(trg);
         judgeActualFSInitialized();
         this.actualImplFS.concat(trg, psrcs);
     }
 
     @java.lang.Override
     public boolean rename(Path src, Path dst) throws IOException {
+        src = getChangedPath(src);
+        dst = getChangedPath(dst);
         judgeActualFSInitialized();
         return this.actualImplFS.rename(src, dst);
     }
 
     @java.lang.Override
     public boolean delete(Path f, boolean recursive) throws IOException {
+        f = getChangedPath(f);
         judgeActualFSInitialized();
         return this.actualImplFS.delete(f, recursive);
     }
 
     @java.lang.Override
     public boolean deleteOnExit(Path f) throws IOException {
+        f = getChangedPath(f);
         judgeActualFSInitialized();
         return this.actualImplFS.deleteOnExit(f);
     }
 
     @java.lang.Override
     public boolean cancelDeleteOnExit(Path f) {
+        try {
+            f = getChangedPath(f);
+        } catch (IOException e) {
+            throw new RuntimeException(e);
+        }
         judgeActualFSInitialized();
         return this.actualImplFS.cancelDeleteOnExit(f);
     }
@@ -426,17 +474,26 @@ public class CHDFSHadoopFileSystemAdapter extends FileSystemWithCleanerAndSSE im
 
     @java.lang.Override
     public FileStatus[] listStatus(Path f) throws FileNotFoundException, IOException {
+        //log.info("list status {}, {}", f.toString(), f.toUri());
+        f = getChangedPath(f);
+        //log.info("list status second {}, {}", f.toString(), f.toUri());
         judgeActualFSInitialized();
         return this.actualImplFS.listStatus(f);
     }
 
     @java.lang.Override
     public Path getWorkingDirectory() {
+        //log.info("get working dir {}", this.workingDir);
         return this.workingDir;
     }
 
     @java.lang.Override
     public void setWorkingDirectory(Path new_dir) {
+        try {
+            new_dir = getChangedPath(new_dir);
+        } catch (IOException e) {
+            throw new RuntimeException(e);
+        }
         this.workingDir = new_dir;
         if (this.actualImplFS == null) {
             log.warn("fileSystem is not init yet!");
@@ -455,12 +512,14 @@ public class CHDFSHadoopFileSystemAdapter extends FileSystemWithCleanerAndSSE im
 
     @java.lang.Override
     public boolean mkdirs(Path f, FsPermission permission) throws IOException {
+        f = getChangedPath(f);
         judgeActualFSInitialized();
         return this.actualImplFS.mkdirs(f, permission);
     }
 
     @java.lang.Override
     public FileStatus getFileStatus(Path f) throws IOException {
+        f = getChangedPath(f);
         judgeActualFSInitialized();
         return this.actualImplFS.getFileStatus(f);
     }
@@ -469,13 +528,17 @@ public class CHDFSHadoopFileSystemAdapter extends FileSystemWithCleanerAndSSE im
     public void createSymlink(Path target, Path link, boolean createParent)
             throws AccessControlException, FileAlreadyExistsException, FileNotFoundException,
             ParentNotDirectoryException, UnsupportedFileSystemException, IOException {
+
+        target = getChangedPath(target);
+        link = getChangedPath(link);
         judgeActualFSInitialized();
         this.actualImplFS.createSymlink(target, link, createParent);
     }
 
     @Override
-    public FileStatus getFileLinkStatus(final Path f)
+    public FileStatus getFileLinkStatus(Path f)
             throws AccessControlException, FileNotFoundException, UnsupportedFileSystemException, IOException {
+        f = getChangedPath(f);
         judgeActualFSInitialized();
         return this.actualImplFS.getFileLinkStatus(f);
     }
@@ -491,17 +554,20 @@ public class CHDFSHadoopFileSystemAdapter extends FileSystemWithCleanerAndSSE im
 
     @Override
     public Path getLinkTarget(Path f) throws IOException {
+        f = getChangedPath(f);
         judgeActualFSInitialized();
         return this.actualImplFS.getLinkTarget(f);
     }
 
     @Override
     protected Path resolveLink(Path f) throws IOException {
+        f = getChangedPath(f);
         return getLinkTarget(f);
     }
 
     @Override
     public FileChecksum getFileChecksum(Path f, long length) throws IOException {
+        f = getChangedPath(f);
         judgeActualFSInitialized();
         return this.actualImplFS.getFileChecksum(f, length);
     }
@@ -520,114 +586,133 @@ public class CHDFSHadoopFileSystemAdapter extends FileSystemWithCleanerAndSSE im
 
     @Override
     public FsStatus getStatus(Path p) throws IOException {
+        p = getChangedPath(p);
         judgeActualFSInitialized();
         return this.actualImplFS.getStatus(p);
     }
 
     @Override
     public void setPermission(Path p, FsPermission permission) throws IOException {
+        p = getChangedPath(p);
         judgeActualFSInitialized();
         this.actualImplFS.setPermission(p, permission);
     }
 
     @Override
     public void setOwner(Path p, String username, String groupname) throws IOException {
+        p = getChangedPath(p);
         judgeActualFSInitialized();
         this.actualImplFS.setOwner(p, username, groupname);
     }
 
     @Override
     public void setTimes(Path p, long mtime, long atime) throws IOException {
+        p = getChangedPath(p);
         judgeActualFSInitialized();
         this.actualImplFS.setTimes(p, mtime, atime);
     }
 
     @Override
     public Path createSnapshot(Path path, String snapshotName) throws IOException {
+        path = getChangedPath(path);
         judgeActualFSInitialized();
         return this.actualImplFS.createSnapshot(path, snapshotName);
     }
 
     @Override
     public void renameSnapshot(Path path, String snapshotOldName, String snapshotNewName) throws IOException {
+        path = getChangedPath(path);
         judgeActualFSInitialized();
         this.actualImplFS.renameSnapshot(path, snapshotOldName, snapshotNewName);
     }
 
     @Override
     public void deleteSnapshot(Path path, String snapshotName) throws IOException {
+        path = getChangedPath(path);
         judgeActualFSInitialized();
         this.actualImplFS.deleteSnapshot(path, snapshotName);
     }
 
     @Override
     public void modifyAclEntries(Path path, List<AclEntry> aclSpec) throws IOException {
+        path = getChangedPath(path);
         judgeActualFSInitialized();
         this.actualImplFS.modifyAclEntries(path, aclSpec);
     }
 
     @Override
     public void removeAclEntries(Path path, List<AclEntry> aclSpec) throws IOException {
+        path = getChangedPath(path);
         judgeActualFSInitialized();
         this.actualImplFS.removeAclEntries(path, aclSpec);
     }
 
     @Override
     public void removeDefaultAcl(Path path) throws IOException {
+        path = getChangedPath(path);
         judgeActualFSInitialized();
         this.actualImplFS.removeDefaultAcl(path);
     }
 
     @Override
     public void removeAcl(Path path) throws IOException {
+        path = getChangedPath(path);
         judgeActualFSInitialized();
         this.actualImplFS.removeAcl(path);
     }
 
     @Override
     public void setAcl(Path path, List<AclEntry> aclSpec) throws IOException {
+        path = getChangedPath(path);
         judgeActualFSInitialized();
         this.actualImplFS.setAcl(path, aclSpec);
     }
 
     @Override
     public AclStatus getAclStatus(Path path) throws IOException {
+        path = getChangedPath(path);
         judgeActualFSInitialized();
         return this.actualImplFS.getAclStatus(path);
     }
 
     @Override
     public void setXAttr(Path path, String name, byte[] value, EnumSet<XAttrSetFlag> flag) throws IOException {
+        path = getChangedPath(path);
         judgeActualFSInitialized();
         this.actualImplFS.setXAttr(path, name, value, flag);
     }
 
     @Override
     public byte[] getXAttr(Path path, String name) throws IOException {
+        path = getChangedPath(path);
         judgeActualFSInitialized();
         return this.actualImplFS.getXAttr(path, name);
     }
 
     @Override
     public Map<String, byte[]> getXAttrs(Path path) throws IOException {
+        path = getChangedPath(path);
         judgeActualFSInitialized();
         return this.actualImplFS.getXAttrs(path);
     }
 
     @Override
     public Map<String, byte[]> getXAttrs(Path path, List<String> names) throws IOException {
+        path = getChangedPath(path);
         judgeActualFSInitialized();
         return this.actualImplFS.getXAttrs(path, names);
     }
 
     @Override
     public List<String> listXAttrs(Path path) throws IOException {
+        path = getChangedPath(path);
         judgeActualFSInitialized();
         return this.actualImplFS.listXAttrs(path);
     }
 
     @Override
     public void removeXAttr(Path path, String name) throws IOException {
+        path = getChangedPath(path);
         judgeActualFSInitialized();
         this.actualImplFS.removeXAttr(path, name);
     }
@@ -649,12 +734,14 @@ public class CHDFSHadoopFileSystemAdapter extends FileSystemWithCleanerAndSSE im
 
     @Override
     public ContentSummary getContentSummary(Path f) throws IOException {
+        f = getChangedPath(f);
         judgeActualFSInitialized();
         return this.actualImplFS.getContentSummary(f);
     }
 
     @Override
     public void releaseFileLock(Path p) throws IOException {
+        p = getChangedPath(p);
         judgeActualFSInitialized();
         if (this.actualImplFS instanceof FileLockCleaner) {
             ((FileLockCleaner) this.actualImplFS).releaseFileLock(p);
@@ -686,6 +773,7 @@ public class CHDFSHadoopFileSystemAdapter extends FileSystemWithCleanerAndSSE im
 
     @Override
     public void checkPermission(Path f, RangerAccessType rangerAccessType) throws IOException {
+        f = getChangedPath(f);
         judgeActualFSInitialized();
         if (this.actualImplFS instanceof RangerPermissionChecker) {
             ((RangerPermissionChecker) this.actualImplFS).checkPermission(f, rangerAccessType);
